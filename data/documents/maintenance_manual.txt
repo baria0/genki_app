@@ -1,0 +1,5 @@
+After a hydraulic pressure loss, the aircraft must undergo a visual inspection of hydraulic lines and connectors before further operation.
+
+If leakage is detected, replace the affected connector and perform a pressure test.
+
+Record all findings in the maintenance logbook.
