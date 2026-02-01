@@ -117,12 +117,21 @@ class ChromaEmbeddingStore:
             path=str(self.persist_dir),
             settings=Settings(anonymized_telemetry=False),
         )
-        self.collection = self.client.get_or_create_collection(name=collection_name)
+
+        self.collection = self.client.get_or_create_collection(
+            name=collection_name,
+            metadata={"hnsw:space": "cosine"},
+        )
+
 
     def reset_collection(self):
         name = self.collection.name
         self.client.delete_collection(name)
-        self.collection = self.client.get_or_create_collection(name=name)
+        self.collection = self.client.get_or_create_collection(
+            name=name,
+            metadata={"hnsw:space": "cosine"},
+    )
+
 
     def count(self) -> int:
         return self.collection.count()
