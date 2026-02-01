@@ -23,9 +23,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List
+import logging
+from datetime import datetime
 
 import requests
 import streamlit as st
+
+# Configure logging
+log_dir = Path("logs")
+log_dir.mkdir(exist_ok=True)
+
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    handlers=[
+        logging.FileHandler(log_dir / f"rag_{datetime.now():%Y%m%d}.log"),
+        logging.StreamHandler()
+    ]
+)
+logger = logging.getLogger(__name__)
 
 import chromadb
 from chromadb.config import Settings
@@ -87,7 +103,95 @@ def chunk_by_paragraph(doc_name: str, text: str, doc_hash: str, min_chars: int =
 
     return chunks
 
+def chunk_by_paragraph(doc_name: str, text: str, doc_hash: str, min_chars: int = 200) -> List[DocChunk]:
+    """
+    Chunk by paragraphs. If paragraphs are too short, merge until min_chars is reached.
+    """
+    paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+    chunks: List[DocChunk] = []
 
+    buf = ""
+    chunk_id = 0
+    for para in paragraphs:
+        if not buf:
+            buf = para
+        else:
+            if len(buf) < min_chars:
+                buf += "\n\n" + para
+            else:
+                chunks.append(DocChunk(doc_name=doc_name, chunk_id=chunk_id, text=buf, doc_hash=doc_hash))
+                chunk_id += 1
+                buf = para
+
+    if buf:
+        chunks.append(DocChunk(doc_name=doc_name, chunk_id=chunk_id, text=buf, doc_hash=doc_hash))
+
+    return chunks
+
+
+def chunk_with_overlap(
+    doc_name: str, 
+    text: str, 
+    doc_hash: str,
+    max_chars: int = 800,
+    overlap_chars: int = 100
+) -> List[DocChunk]:
+    """
+    Advanced chunking with sliding window and sentence boundaries.
+    
+    Args:
+        doc_name: Name of the source document
+        text: Full text to chunk
+        doc_hash: SHA256 hash of the document
+        max_chars: Maximum chunk size in characters
+        overlap_chars: Number of characters to overlap between chunks
+    
+    Returns:
+        List of DocChunk objects with overlapping context
+    """
+    # Split into sentences (basic approach)
+    # For better results, consider using nltk.sent_tokenize
+    text = text.replace('\n', ' ')
+    sentences = [s.strip() + '.' for s in text.split('.') if s.strip()]
+    
+    chunks: List[DocChunk] = []
+    current_chunk = ""
+    chunk_id = 0
+    
+    for sentence in sentences:
+        # Check if adding this sentence exceeds limit
+        if len(current_chunk) + len(sentence) <= max_chars:
+            current_chunk += " " + sentence if current_chunk else sentence
+        else:
+            # Save current chunk if it's not empty
+            if current_chunk:
+                chunks.append(DocChunk(
+                    doc_name=doc_name,
+                    chunk_id=chunk_id,
+                    text=current_chunk.strip(),
+                    doc_hash=doc_hash
+                ))
+                chunk_id += 1
+                
+                # Start new chunk with overlap from previous chunk
+                # Take last N characters from previous chunk
+                overlap = current_chunk[-overlap_chars:] if len(current_chunk) > overlap_chars else current_chunk
+                current_chunk = overlap + " " + sentence
+            else:
+                # First sentence or single very long sentence
+                current_chunk = sentence
+    
+    # Add final chunk
+    if current_chunk:
+        chunks.append(DocChunk(
+            doc_name=doc_name,
+            chunk_id=chunk_id,
+            text=current_chunk.strip(),
+            doc_hash=doc_hash
+        ))
+    
+    logger.info(f"Created {len(chunks)} chunks from {doc_name} with overlap")
+    return chunks
 
 
 def load_and_chunk_txt(doc_dir: str | Path) -> List[DocChunk]:
@@ -95,7 +199,14 @@ def load_and_chunk_txt(doc_dir: str | Path) -> List[DocChunk]:
     all_chunks: List[DocChunk] = []
     for doc_name, text in docs:
         doc_hash = compute_sha256(text)
-        all_chunks.extend(chunk_by_paragraph(doc_name, text, doc_hash=doc_hash))
+        # Use improved chunking with overlap
+        all_chunks.extend(chunk_with_overlap(
+            doc_name, 
+            text, 
+            doc_hash=doc_hash,
+            max_chars=800,    # Maximum chunk size
+            overlap_chars=100  # Overlap for context preservation
+        ))
     return all_chunks
 
 
@@ -364,8 +475,10 @@ st.subheader("Index documents (required once)")
 col1, col2 = st.columns(2)
 with col1:
     if st.button("Index / Update chunks"):
+        logger.info(f"Starting indexing: {len(chunks)} chunks to process")
         store.upsert_chunks(chunks)
         deleted = store.sync_deletions(chunks)
+        logger.info(f"Indexing complete: {len(chunks)} indexed, {deleted} deleted")
         st.success(
             f"Indexed/updated {len(chunks)} chunks. "
             f"Deleted stale: {deleted}. "
@@ -399,7 +512,9 @@ if st.button("Answer", disabled=not bool(question.strip())):
         st.stop()
 
     # 1) Retrieve
+    logger.info(f"Searching for: '{question[:100]}' with top_k={top_k}")
     retrieved = store.search(question, top_k=top_k)
+    logger.info(f"Retrieved {len(retrieved)} chunks")
 
     # 2) Build contexts
     contexts: List[Dict[str, str]] = []
@@ -421,18 +536,22 @@ if st.button("Answer", disabled=not bool(question.strip())):
     st.markdown("### Answer")
     try:
         with st.spinner("Generating answer with Ollama..."):
+            logger.info(f"Calling Ollama model: {ollama_model}, temp: {temperature}")
             answer = ask_ollama_with_context(
                 question=question,
                 contexts=contexts,
                 model=ollama_model.strip() or "mistral",
                 temperature=temperature,
             )
+            logger.info(f"LLM response received: {len(answer)} chars")
         st.success(answer)
     except requests.exceptions.ConnectionError:
+        logger.error("Ollama connection failed")
         st.error("Could not connect to Ollama. Is it running at http://localhost:11434 ?")
     except requests.exceptions.ReadTimeout:
         st.error("Ollama timed out. Try a smaller model (mistral) or wait longer.")
     except Exception as e:
+        logger.error(f"LLM error: {e}", exc_info=True)
         st.error(f"LLM call failed: {e}")
 
     # 4) Sources
