@@ -31,6 +31,8 @@ import chromadb
 from chromadb.config import Settings
 from sentence_transformers import SentenceTransformer
 
+import hashlib
+from datetime import datetime, timezone
 
 # ----------------------------
 # Phase 2: Load + Chunk
@@ -40,6 +42,7 @@ class DocChunk:
     doc_name: str
     chunk_id: int
     text: str
+    doc_hash: str
 
 
 def load_txt_documents(doc_dir: str | Path) -> List[tuple[str, str]]:
@@ -56,10 +59,7 @@ def load_txt_documents(doc_dir: str | Path) -> List[tuple[str, str]]:
     return docs
 
 
-def chunk_by_paragraph(doc_name: str, text: str, min_chars: int = 200) -> List[DocChunk]:
-    """
-    Chunk by paragraphs. If paragraphs are too short, merge until min_chars is reached.
-    """
+def chunk_by_paragraph(doc_name: str, text: str, doc_hash: str, min_chars: int = 200) -> List[DocChunk]:
     paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
     chunks: List[DocChunk] = []
 
@@ -72,22 +72,31 @@ def chunk_by_paragraph(doc_name: str, text: str, min_chars: int = 200) -> List[D
             if len(buf) < min_chars:
                 buf += "\n\n" + para
             else:
-                chunks.append(DocChunk(doc_name=doc_name, chunk_id=chunk_id, text=buf))
+                chunks.append(DocChunk(doc_name=doc_name, chunk_id=chunk_id, text=buf, doc_hash=doc_hash))
                 chunk_id += 1
                 buf = para
 
     if buf:
-        chunks.append(DocChunk(doc_name=doc_name, chunk_id=chunk_id, text=buf))
+        chunks.append(DocChunk(doc_name=doc_name, chunk_id=chunk_id, text=buf, doc_hash=doc_hash))
 
     return chunks
+
 
 
 def load_and_chunk_txt(doc_dir: str | Path) -> List[DocChunk]:
     docs = load_txt_documents(doc_dir)
     all_chunks: List[DocChunk] = []
     for doc_name, text in docs:
-        all_chunks.extend(chunk_by_paragraph(doc_name, text))
+        doc_hash = compute_sha256(text)
+        all_chunks.extend(chunk_by_paragraph(doc_name, text, doc_hash=doc_hash))
+        for c in chunks:
+            c.doc_hash = doc_hash  # or create new instances (see note below)
+        all_chunks.extend(chunks)
+
     return all_chunks
+
+def compute_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()
 
 
 # ----------------------------
@@ -146,7 +155,17 @@ class ChromaEmbeddingStore:
 
         ids = self._make_ids(chunks)
         documents = [c.text for c in chunks]
-        metadatas = [{"doc_name": c.doc_name, "chunk_id": c.chunk_id} for c in chunks]
+        indexed_at = datetime.now(timezone.utc).isoformat()
+        metadatas = [
+            {
+                "doc_name": c.doc_name,
+                "chunk_id": c.chunk_id,
+                "doc_hash": c.doc_hash,
+                "indexed_at": indexed_at,
+            }
+            for c in chunks
+        ]
+
 
         embeddings = self.model.encode(documents, normalize_embeddings=True).tolist()
 
@@ -190,6 +209,27 @@ class ChromaEmbeddingStore:
             )
         return out
 
+    def list_all_ids(self) -> List[str]:
+        """
+        Returns all IDs currently stored in the collection.
+        """
+        data = self.collection.get(include=[])
+        return data.get("ids", [])
+
+    def sync_deletions(self, current_chunks: List[DocChunk]) -> int:
+        """
+        Deletes 'stale' IDs from Chroma that no longer exist in the current filesystem chunks.
+        Returns number of deleted items.
+        """
+        current_ids = set(self._make_ids(current_chunks))
+        stored_ids = set(self.list_all_ids())
+
+        to_delete = sorted(stored_ids - current_ids)
+        if to_delete:
+            self.collection.delete(ids=to_delete)
+
+        return len(to_delete)
+    
 
 # ----------------------------
 # Phase 4: Local LLM via Ollama (with better errors)
@@ -324,7 +364,13 @@ col1, col2 = st.columns(2)
 with col1:
     if st.button("Index / Update chunks"):
         store.upsert_chunks(chunks)
-        st.success(f"Indexed/updated {len(chunks)} chunks. Store count: {store.count()}")
+        deleted = store.sync_deletions(chunks)
+        st.success(
+            f"Indexed/updated {len(chunks)} chunks. "
+            f"Deleted stale: {deleted}. "
+            f"Store count: {store.count()}"
+        )
+
 with col2:
     if st.button("Reset store (delete all)"):
         store.reset_collection()
