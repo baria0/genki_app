@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Dict, List
 
 import streamlit as st
+import requests
 
 from rag.utils import setup_logging
 from rag.loader import load_and_chunk_txt
