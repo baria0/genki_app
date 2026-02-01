@@ -1,6 +1,6 @@
 # app.py
 # Phase 4 (FREE): Embeddings (SentenceTransformers) + Chroma retrieval + Local LLM (Ollama) + Streamlit UI
-#
+# change
 # Expected folder structure:
 # genai_app/
 #   app.py
