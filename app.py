@@ -274,16 +274,8 @@ st.sidebar.write(f"Documents: {len(docs)}")
 st.sidebar.write(f"Chunks (current): {len(chunks)}")
 st.sidebar.json(docs)
 
-# Embedding model selector
-st.sidebar.header("Embeddings")
-embed_model_choice = st.sidebar.selectbox(
-    "Embedding model",
-    [
-        "all-MiniLM-L6-v2 (EN, fast)",
-        "paraphrase-multilingual-MiniLM-L12-v2 (multilingual)",
-    ],
-)
-embed_model = "all-MiniLM-L6-v2" if embed_model_choice.startswith("all-") else "paraphrase-multilingual-MiniLM-L12-v2"
+# Fixed embedding model for MVP (avoid mixing vector spaces)
+EMBED_MODEL_NAME = "all-MiniLM-L6-v2"
 
 @st.cache_resource
 def get_store(model_name: str):
@@ -293,7 +285,8 @@ def get_store(model_name: str):
         model_name=model_name,
     )
 
-store = get_store(embed_model)
+store = get_store(EMBED_MODEL_NAME)
+
 
 st.sidebar.header("Vector store")
 st.sidebar.write(f"Indexed chunks in store: {store.count()}")
