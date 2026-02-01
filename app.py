@@ -34,6 +34,9 @@ from sentence_transformers import SentenceTransformer
 import hashlib
 from datetime import datetime, timezone
 
+def compute_sha256(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()
+
 # ----------------------------
 # Phase 2: Load + Chunk
 # ----------------------------
@@ -60,6 +63,9 @@ def load_txt_documents(doc_dir: str | Path) -> List[tuple[str, str]]:
 
 
 def chunk_by_paragraph(doc_name: str, text: str, doc_hash: str, min_chars: int = 200) -> List[DocChunk]:
+    """
+    Chunk by paragraphs. If paragraphs are too short, merge until min_chars is reached.
+    """
     paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
     chunks: List[DocChunk] = []
 
@@ -83,20 +89,15 @@ def chunk_by_paragraph(doc_name: str, text: str, doc_hash: str, min_chars: int =
 
 
 
+
 def load_and_chunk_txt(doc_dir: str | Path) -> List[DocChunk]:
     docs = load_txt_documents(doc_dir)
     all_chunks: List[DocChunk] = []
     for doc_name, text in docs:
         doc_hash = compute_sha256(text)
         all_chunks.extend(chunk_by_paragraph(doc_name, text, doc_hash=doc_hash))
-        for c in chunks:
-            c.doc_hash = doc_hash  # or create new instances (see note below)
-        all_chunks.extend(chunks)
-
     return all_chunks
 
-def compute_sha256(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()
 
 
 # ----------------------------
