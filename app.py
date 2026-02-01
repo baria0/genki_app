@@ -22,7 +22,7 @@ if not chunks:
     st.warning("No .txt documents found in `data/documents/`. Add at least one .txt file and restart.")
     st.stop()
 
-# Sidebar: KB stats
+# Sidebar: KB statss
 st.sidebar.header("Knowledge Base")
 docs: Dict[str, int] = {}
 for c in chunks:
