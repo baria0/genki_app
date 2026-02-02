@@ -1,0 +1,4 @@
+2026-02-02 12:30:25,301 - rag_app - INFO - Searching for: 'give me a summary about the document' with top_k=3
+2026-02-02 12:30:25,509 - rag_app - INFO - Retrieved 2 chunks
+2026-02-02 12:30:25,512 - rag_app - INFO - Calling Ollama model: mistral, temp: 0.2
+2026-02-02 12:31:42,287 - rag_app - INFO - LLM response received: 1720 chars
