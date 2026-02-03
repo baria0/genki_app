@@ -29,8 +29,23 @@ class ChatRow:
     created_at: str
 
 
+@dataclass
+class SessionRow:
+    session_id: str
+    title: str
+    created_at: str
+    created_by: str
+    archived: int
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _column_exists(conn: sqlite3.Connection, table: str, column: str) -> bool:
+    cur = conn.cursor()
+    rows = cur.execute(f"PRAGMA table_info({table})").fetchall()
+    return any(r["name"] == column for r in rows)
 
 
 def get_db(db_path: str = "data/app.db") -> sqlite3.Connection:
@@ -48,6 +63,19 @@ def init_db(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS users (
             username TEXT PRIMARY KEY,
             role TEXT NOT NULL
+        )
+        """
+    )
+
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS sessions (
+            session_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            archived INTEGER NOT NULL DEFAULT 0,
+            archived_at TEXT
         )
         """
     )
@@ -97,6 +125,99 @@ def init_db(conn: sqlite3.Connection) -> None:
         """
     )
 
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS ideas (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            author TEXT NOT NULL,
+            author_role TEXT NOT NULL,
+            content TEXT NOT NULL,
+            tags_json TEXT,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            merged_from_json TEXT,
+            FOREIGN KEY(session_id) REFERENCES sessions(session_id)
+        )
+        """
+    )
+
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS idea_votes (
+            idea_id INTEGER NOT NULL,
+            voter TEXT NOT NULL,
+            value INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (idea_id, voter),
+            FOREIGN KEY(idea_id) REFERENCES ideas(id)
+        )
+        """
+    )
+
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS decisions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            author TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            rationale TEXT,
+            status TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(session_id) REFERENCES sessions(session_id)
+        )
+        """
+    )
+
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS summaries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            author TEXT NOT NULL,
+            content TEXT NOT NULL,
+            summary_type TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(session_id) REFERENCES sessions(session_id)
+        )
+        """
+    )
+
+    cur.execute(
+        """
+        CREATE TABLE IF NOT EXISTS private_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            author TEXT NOT NULL,
+            content TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+
+    # Ensure sessions have archived columns
+    if not _column_exists(conn, "sessions", "archived"):
+        cur.execute("ALTER TABLE sessions ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+    if not _column_exists(conn, "sessions", "archived_at"):
+        cur.execute("ALTER TABLE sessions ADD COLUMN archived_at TEXT")
+
+    # Ensure sessions exist
+    cur.execute("SELECT COUNT(*) AS c FROM sessions")
+    session_count = int(cur.fetchone()["c"])
+    if session_count == 0:
+        session_id = str(uuid.uuid4())
+        cur.execute(
+            "INSERT INTO sessions(session_id, title, created_at, created_by, archived) VALUES (?, ?, ?, ?, 0)",
+            (session_id, "General", _utc_now_iso(), "system"),
+        )
+
+    # Ensure chats have session_id column
+    if not _column_exists(conn, "chats", "session_id"):
+        cur.execute("ALTER TABLE chats ADD COLUMN session_id TEXT")
+
+    # Ensure at least one chat exists
     # Seed default users if empty
     cur.execute("SELECT COUNT(*) AS c FROM users")
     count = int(cur.fetchone()["c"])
@@ -106,14 +227,19 @@ def init_db(conn: sqlite3.Connection) -> None:
             [(u["username"], u["role"]) for u in DEFAULT_USERS],
         )
 
+    # Backfill session_id for existing chats
+    cur.execute("SELECT session_id FROM sessions ORDER BY created_at ASC LIMIT 1")
+    default_session_id = cur.fetchone()["session_id"]
+    cur.execute("UPDATE chats SET session_id = ? WHERE session_id IS NULL", (default_session_id,))
+
     # Ensure at least one chat exists
     cur.execute("SELECT COUNT(*) AS c FROM chats")
     chat_count = int(cur.fetchone()["c"])
     if chat_count == 0:
         chat_id = str(uuid.uuid4())
         cur.execute(
-            "INSERT INTO chats(chat_id, title, created_at) VALUES (?, ?, ?)",
-            (chat_id, "General", _utc_now_iso()),
+            "INSERT INTO chats(chat_id, title, created_at, session_id) VALUES (?, ?, ?, ?)",
+            (chat_id, "General", _utc_now_iso(), default_session_id),
         )
 
     conn.commit()
@@ -125,20 +251,77 @@ def list_users(conn: sqlite3.Connection) -> List[Dict[str, str]]:
     return [{"username": r["username"], "role": r["role"]} for r in rows]
 
 
-def list_chats(conn: sqlite3.Connection) -> List[ChatRow]:
+def list_sessions(conn: sqlite3.Connection, include_archived: bool = False) -> List[SessionRow]:
     cur = conn.cursor()
-    rows = cur.execute(
-        "SELECT chat_id, title, created_at FROM chats ORDER BY created_at DESC"
-    ).fetchall()
+    if include_archived:
+        rows = cur.execute(
+            "SELECT session_id, title, created_at, created_by, archived FROM sessions ORDER BY created_at DESC"
+        ).fetchall()
+    else:
+        rows = cur.execute(
+            "SELECT session_id, title, created_at, created_by, archived FROM sessions WHERE archived = 0 ORDER BY created_at DESC"
+        ).fetchall()
+    return [
+        SessionRow(
+            session_id=r["session_id"],
+            title=r["title"],
+            created_at=r["created_at"],
+            created_by=r["created_by"],
+            archived=int(r["archived"]),
+        )
+        for r in rows
+    ]
+
+
+def create_session(conn: sqlite3.Connection, title: str, created_by: str) -> str:
+    session_id = str(uuid.uuid4())
+    cur = conn.cursor()
+    cur.execute(
+        "INSERT INTO sessions(session_id, title, created_at, created_by, archived) VALUES (?, ?, ?, ?, 0)",
+        (session_id, title, _utc_now_iso(), created_by),
+    )
+    conn.commit()
+    return session_id
+
+
+def archive_session(conn: sqlite3.Connection, session_id: str) -> None:
+    cur = conn.cursor()
+    cur.execute(
+        "UPDATE sessions SET archived = 1, archived_at = ? WHERE session_id = ?",
+        (_utc_now_iso(), session_id),
+    )
+    conn.commit()
+
+
+def restore_session(conn: sqlite3.Connection, session_id: str) -> None:
+    cur = conn.cursor()
+    cur.execute(
+        "UPDATE sessions SET archived = 0, archived_at = NULL WHERE session_id = ?",
+        (session_id,),
+    )
+    conn.commit()
+
+
+def list_chats(conn: sqlite3.Connection, session_id: Optional[str] = None) -> List[ChatRow]:
+    cur = conn.cursor()
+    if session_id:
+        rows = cur.execute(
+            "SELECT chat_id, title, created_at FROM chats WHERE session_id = ? ORDER BY created_at DESC",
+            (session_id,),
+        ).fetchall()
+    else:
+        rows = cur.execute(
+            "SELECT chat_id, title, created_at FROM chats ORDER BY created_at DESC"
+        ).fetchall()
     return [ChatRow(chat_id=r["chat_id"], title=r["title"], created_at=r["created_at"]) for r in rows]
 
 
-def create_chat(conn: sqlite3.Connection, title: str = "New Chat") -> str:
+def create_chat(conn: sqlite3.Connection, session_id: str, title: str = "New Chat") -> str:
     chat_id = str(uuid.uuid4())
     cur = conn.cursor()
     cur.execute(
-        "INSERT INTO chats(chat_id, title, created_at) VALUES (?, ?, ?)",
-        (chat_id, title, _utc_now_iso()),
+        "INSERT INTO chats(chat_id, title, created_at, session_id) VALUES (?, ?, ?, ?)",
+        (chat_id, title, _utc_now_iso(), session_id),
     )
     conn.commit()
     return chat_id
@@ -262,3 +445,244 @@ def list_runs(conn: sqlite3.Connection, limit: int = 200) -> List[Dict[str, Any]
             }
         )
     return out
+
+
+def add_idea(
+    conn: sqlite3.Connection,
+    session_id: str,
+    author: str,
+    author_role: str,
+    content: str,
+    tags: Optional[List[str]] = None,
+    status: str = "open",
+    merged_from: Optional[List[int]] = None,
+) -> int:
+    cur = conn.cursor()
+    ts = _utc_now_iso()
+    cur.execute(
+        """
+        INSERT INTO ideas(session_id, author, author_role, content, tags_json, status, created_at, updated_at, merged_from_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            session_id,
+            author,
+            author_role,
+            content,
+            json.dumps(tags or []),
+            status,
+            ts,
+            ts,
+            json.dumps(merged_from or []),
+        ),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def list_ideas(conn: sqlite3.Connection, session_id: str) -> List[Dict[str, Any]]:
+    cur = conn.cursor()
+    rows = cur.execute(
+        """
+        SELECT i.id, i.author, i.author_role, i.content, i.tags_json, i.status, i.created_at, i.updated_at, i.merged_from_json,
+               COALESCE(SUM(v.value), 0) AS score
+        FROM ideas i
+        LEFT JOIN idea_votes v ON v.idea_id = i.id
+        WHERE i.session_id = ?
+        GROUP BY i.id
+        ORDER BY i.created_at DESC
+        """,
+        (session_id,),
+    ).fetchall()
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        out.append(
+            {
+                "id": r["id"],
+                "author": r["author"],
+                "author_role": r["author_role"],
+                "content": r["content"],
+                "tags": json.loads(r["tags_json"]) if r["tags_json"] else [],
+                "status": r["status"],
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+                "merged_from": json.loads(r["merged_from_json"]) if r["merged_from_json"] else [],
+                "score": int(r["score"]),
+            }
+        )
+    return out
+
+
+def update_idea(
+    conn: sqlite3.Connection,
+    idea_id: int,
+    content: Optional[str] = None,
+    tags: Optional[List[str]] = None,
+    status: Optional[str] = None,
+) -> None:
+    fields: List[Tuple[str, Any]] = []
+    if content is not None:
+        fields.append(("content", content))
+    if tags is not None:
+        fields.append(("tags_json", json.dumps(tags)))
+    if status is not None:
+        fields.append(("status", status))
+    if not fields:
+        return
+
+    fields.append(("updated_at", _utc_now_iso()))
+    set_clause = ", ".join([f"{f[0]} = ?" for f in fields])
+    values = [f[1] for f in fields]
+    values.append(idea_id)
+
+    cur = conn.cursor()
+    cur.execute(f"UPDATE ideas SET {set_clause} WHERE id = ?", values)
+    conn.commit()
+
+
+def add_idea_vote(conn: sqlite3.Connection, idea_id: int, voter: str, value: int) -> None:
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO idea_votes(idea_id, voter, value, created_at)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(idea_id, voter) DO UPDATE SET value = excluded.value, created_at = excluded.created_at
+        """,
+        (idea_id, voter, int(value), _utc_now_iso()),
+    )
+    conn.commit()
+
+
+def add_decision(
+    conn: sqlite3.Connection,
+    session_id: str,
+    author: str,
+    summary: str,
+    rationale: str,
+    status: str = "proposed",
+) -> int:
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO decisions(session_id, author, summary, rationale, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (session_id, author, summary, rationale, status, _utc_now_iso()),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def list_decisions(conn: sqlite3.Connection, session_id: str) -> List[Dict[str, Any]]:
+    cur = conn.cursor()
+    rows = cur.execute(
+        """
+        SELECT id, author, summary, rationale, status, created_at
+        FROM decisions
+        WHERE session_id = ?
+        ORDER BY created_at DESC
+        """,
+        (session_id,),
+    ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "author": r["author"],
+            "summary": r["summary"],
+            "rationale": r["rationale"],
+            "status": r["status"],
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+def add_summary(
+    conn: sqlite3.Connection,
+    session_id: str,
+    author: str,
+    content: str,
+    summary_type: str,
+) -> int:
+    cur = conn.cursor()
+    cur.execute(
+        """
+        INSERT INTO summaries(session_id, author, content, summary_type, created_at)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (session_id, author, content, summary_type, _utc_now_iso()),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def list_summaries(conn: sqlite3.Connection, session_id: str) -> List[Dict[str, Any]]:
+    cur = conn.cursor()
+    rows = cur.execute(
+        """
+        SELECT id, author, content, summary_type, created_at
+        FROM summaries
+        WHERE session_id = ?
+        ORDER BY created_at DESC
+        """,
+        (session_id,),
+    ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "author": r["author"],
+            "content": r["content"],
+            "summary_type": r["summary_type"],
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+def add_private_note(conn: sqlite3.Connection, author: str, content: str) -> int:
+    cur = conn.cursor()
+    ts = _utc_now_iso()
+    cur.execute(
+        """
+        INSERT INTO private_notes(author, content, created_at, updated_at)
+        VALUES (?, ?, ?, ?)
+        """,
+        (author, content, ts, ts),
+    )
+    conn.commit()
+    return int(cur.lastrowid)
+
+
+def list_private_notes(conn: sqlite3.Connection, author: str) -> List[Dict[str, Any]]:
+    cur = conn.cursor()
+    rows = cur.execute(
+        """
+        SELECT id, content, created_at, updated_at
+        FROM private_notes
+        WHERE author = ?
+        ORDER BY created_at DESC
+        """,
+        (author,),
+    ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "content": r["content"],
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        }
+        for r in rows
+    ]
+
+
+def update_private_note(conn: sqlite3.Connection, note_id: int, content: str) -> None:
+    cur = conn.cursor()
+    cur.execute(
+        """
+        UPDATE private_notes
+        SET content = ?, updated_at = ?
+        WHERE id = ?
+        """,
+        (content, _utc_now_iso(), note_id),
+    )
+    conn.commit()

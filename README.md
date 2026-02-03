@@ -50,7 +50,7 @@ Interactive controls (sliders, expanders, buttons)
 
 ✅ Phase 2 — Document Loading & Chunking
 
-Load .txt documents from data/documents/
+Load documents from data/documents/ (TXT, PDF, DOCX, HTML)
 
 Split documents into semantic chunks (paragraph-based)
 
@@ -86,6 +86,8 @@ Vector store is persistent (data/vectorstore/)
 
 This enables meaning-based retrieval instead of keyword matching.
 
+Optional: Hybrid retrieval (embeddings + TF-IDF) for better recall.
+
 ✅ Phase 4 — Local LLM Integration (Ollama)
 
 Integrated Ollama as a local LLM server (localhost:11434)
@@ -119,6 +121,18 @@ Matches expectations in engineering and safety-critical domains
 
 General conversational questions (e.g. “How are you?”) are intentionally rejected unless supported by documents.
 
+🤝 Collaborative Brainstorming Features
+
+- Multi-session scopes for separate projects and teams
+- Idea Board with voting, tags, status, and merging
+- Hybrid retrieval across documents and group ideas
+- Conflict detection prompts and facilitation mode
+- Decision log and consensus summaries
+- Private global notes per user
+- Session export to Markdown/PDF
+- Manual session archive/restore
+- Optional LangChain integration for non-stream calls
+
 2. Local & Free Tooling
 
 Ollama for LLM inference (local)
@@ -145,7 +159,7 @@ genai_app/
 ├── app.py                  # Main Streamlit application
 │
 ├── data/
-│   ├── documents/          # Input .txt documents
+│   ├── documents/          # Input documents (TXT/PDF/DOCX/HTML)
 │   └── vectorstore/        # Persistent Chroma embeddings
 │
 ├── README.md               # Project documentation
@@ -159,12 +173,15 @@ ollama pull mistral
 
 3. Add documents
 
-Place one or more .txt files into:
+Place one or more files into:
 
 data/documents/
 
 4. Run the app
 streamlit run app.py
+
+5. Optional parsing deps (for PDF/DOCX/HTML)
+pip install pypdf python-docx beautifulsoup4
 
 
 Open the browser at:
