@@ -124,14 +124,19 @@ General conversational questions (e.g. “How are you?”) are intentionally rej
 🤝 Collaborative Brainstorming Features
 
 - Multi-session scopes for separate projects and teams
-- Idea Board with voting, tags, status, and merging
-- Hybrid retrieval across documents and group ideas
-- Conflict detection prompts and facilitation mode
+- Multi-user login with roles and shared team history
+- Idea Board with voting, tags, status, editing, and merging
+- Idea clustering and conflict detection prompts
 - Decision log and consensus summaries
-- Private global notes per user
-- Session export to Markdown/PDF
-- Manual session archive/restore
+- Private global notes per user (not tied to a session)
+- Session export to Markdown and PDF
+- Manual session archive and restore
+- Hybrid retrieval across documents and group ideas (embeddings + TF-IDF)
+- Facilitation mode for clarifying questions
+- Conclusion mode with stronger evidence guardrails
+- Streaming responses and strict citation enforcement
 - Optional LangChain integration for non-stream calls
+- Multi-format document support (TXT, PDF, DOCX, HTML)
 
 2. Local & Free Tooling
 
